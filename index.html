@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Virtual Rubik’s Cube</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            color: #f0f0f0;
+        }
+        #container {
+            width: 100vw;
+            height: 100vh;
+        }
+        #controls {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background-color: rgba(0, 0, 0, 0.7);
+            padding: 20px;
+            border-radius: 15px;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            max-width: 300px;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        label {
+            font-weight: 500;
+        }
+        button, input[type="range"] {
+            cursor: pointer;
+        }
+        button {
+            background-color: #4a4a4a;
+            border: none;
+            color: white;
+            padding: 10px 15px;
+            text-align: center;
+            text-decoration: none;
+            display: inline-block;
+            font-size: 14px;
+            border-radius: 8px;
+            transition: background-color 0.3s;
+        }
+        button:hover {
+            background-color: #6a6a6a;
+        }
+        #solver-steps {
+            margin-top: 15px;
+            max-height: 200px;
+            overflow-y: auto;
+            padding-right: 10px;
+        }
+        #solver-steps p {
+            margin: 0 0 5px 0;
+            font-size: 14px;
+        }
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            text-align: center;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 16px;
+        }
+    </style>
+</head>
+<body>
+    <div id="container"></div>
+    <div id="controls">
+        <h1 class="text-2xl font-bold mb-2">Rubik's Cube</h1>
+        <div class="control-group">
+            <button id="shuffle-btn">Shuffle</button>
+            <button id="reset-btn">Reset</button>
+        </div>
+        <div class="control-group">
+            <label for="auto-solve-toggle">Auto-Solve</label>
+            <label class="relative inline-flex items-center cursor-pointer">
+              <input type="checkbox" id="auto-solve-toggle" class="sr-only peer">
+              <div class="w-11 h-6 bg-gray-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+            </label>
+        </div>
+        <div class="control-group">
+            <label for="delay-slider">Move Delay (ms): <span id="delay-value">200</span></label>
+            <input type="range" id="delay-slider" min="50" max="1000" value="200">
+        </div>
+        <div id="solver-steps-container" class="hidden">
+            <h2 class="text-lg font-semibold">Solver Steps</h2>
+            <div id="solver-steps"></div>
+        </div>
+    </div>
+    <div id="instructions">
+        <p>Click & Drag to orbit. Click a piece to select its face, then use ⬅️ and ➡️ to rotate.</p>
+    </div>
+
+    <script>
+        // --- Basic setup ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.getElementById('container').appendChild(renderer.domElement);
+        
+        scene.background = new THREE.Color(0x1a1a1a);
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
+        directionalLight.position.set(10, 20, 10);
+        scene.add(directionalLight);
+
+        camera.position.z = 5;
+
+        // --- Cube creation ---
+        const CUBE_SIZE = 3;
+        const CUBIE_SIZE = 1;
+        const CUBIE_SPACING = 0.05;
+        const cube = new THREE.Group();
+        const cubies = [];
+        let highlightBox = null;
+        let selectedFace = null;
+
+        const colors = {
+            front: 0x009E60,  // Green
+            back: 0x0051BA,   // Blue
+            up: 0xFFFFFF,    // White
+            down: 0xFFD500,  // Yellow
+            right: 0xC41E3A, // Red
+            left: 0xFF5800   // Orange
+        };
+
+        const faceMaterials = {
+            right: new THREE.MeshStandardMaterial({ color: colors.right, roughness: 0.3, metalness: 0.1 }),
+            left: new THREE.MeshStandardMaterial({ color: colors.left, roughness: 0.3, metalness: 0.1 }),
+            up: new THREE.MeshStandardMaterial({ color: colors.up, roughness: 0.3, metalness: 0.1 }),
+            down: new THREE.MeshStandardMaterial({ color: colors.down, roughness: 0.3, metalness: 0.1 }),
+            front: new THREE.MeshStandardMaterial({ color: colors.front, roughness: 0.3, metalness: 0.1 }),
+            back: new THREE.MeshStandardMaterial({ color: colors.back, roughness: 0.3, metalness: 0.1 }),
+            internal: new THREE.MeshStandardMaterial({ color: 0x2c2c2c, roughness: 0.3, metalness: 0.1 })
+        };
+
+        for (let x = -1; x <= 1; x++) {
+            for (let y = -1; y <= 1; y++) {
+                for (let z = -1; z <= 1; z++) {
+                    if (x === 0 && y === 0 && z === 0) continue;
+
+                    const geometry = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
+                    const materials = [
+                        x === 1 ? faceMaterials.right : faceMaterials.internal,
+                        x === -1 ? faceMaterials.left : faceMaterials.internal,
+                        y === 1 ? faceMaterials.up : faceMaterials.internal,
+                        y === -1 ? faceMaterials.down : faceMaterials.internal,
+                        z === 1 ? faceMaterials.front : faceMaterials.internal,
+                        z === -1 ? faceMaterials.back : faceMaterials.internal
+                    ];
+                    
+                    const cubie = new THREE.Mesh(geometry, materials);
+                    const offset = (CUBIE_SIZE + CUBIE_SPACING);
+                    cubie.position.set(x * offset, y * offset, z * offset);
+                    
+                    cubie.userData.originalPosition = cubie.position.clone();
+                    cubie.userData.originalLogicalPosition = new THREE.Vector3(x, y, z);
+                    cubie.userData.logicalPosition = new THREE.Vector3(x, y, z);
+
+                    cube.add(cubie);
+                    cubies.push(cubie);
+                }
+            }
+        }
+        scene.add(cube);
+
+        // --- Face Highlighting ---
+        function updateHighlight(face) {
+            if (highlightBox) {
+                cube.remove(highlightBox);
+                highlightBox = null;
+            }
+            if (!face) return;
+
+            const size = CUBIE_SIZE + CUBIE_SPACING;
+            const highlightGeo = new THREE.BoxGeometry(size * 3.1, size * 3.1, 0.1);
+            const highlightMaterial = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4 });
+            highlightBox = new THREE.Mesh(highlightGeo, highlightMaterial);
+
+            const faceOffset = size * 1.5 + 0.05;
+            switch (face) {
+                case 'U': highlightBox.position.y = faceOffset; highlightBox.rotation.x = Math.PI / 2; break;
+                case 'D': highlightBox.position.y = -faceOffset; highlightBox.rotation.x = -Math.PI / 2; break;
+                case 'R': highlightBox.position.x = faceOffset; highlightBox.rotation.y = Math.PI / 2; break;
+                case 'L': highlightBox.position.x = -faceOffset; highlightBox.rotation.y = -Math.PI / 2; break;
+                case 'F': highlightBox.position.z = faceOffset; break;
+                case 'B': highlightBox.position.z = -faceOffset; highlightBox.rotation.y = Math.PI; break;
+            }
+            cube.add(highlightBox);
+        }
+
+        // --- Mouse and Keyboard Controls ---
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        let mouseIsDown = false;
+        let hasDragged = false;
+        let previousMousePosition = { x: 0, y: 0 };
+        
+        function onMouseDown(event) {
+            mouseIsDown = true;
+            hasDragged = false;
+            previousMousePosition = { x: event.clientX, y: event.clientY };
+        }
+        
+        function onMouseMove(event) {
+            if (!mouseIsDown) return;
+
+            const deltaX = Math.abs(event.clientX - previousMousePosition.x);
+            const deltaY = Math.abs(event.clientY - previousMousePosition.y);
+
+            if (deltaX > 3 || deltaY > 3) {
+                hasDragged = true;
+                if (selectedFace) {
+                    selectedFace = null;
+                    updateHighlight(null);
+                }
+            }
+
+            if (hasDragged) {
+                const deltaMove = { x: event.clientX - previousMousePosition.x, y: event.clientY - previousMousePosition.y };
+                const rotateAngleX = deltaMove.y * 0.01;
+                const rotateAngleY = deltaMove.x * 0.01;
+                cube.rotateOnWorldAxis(new THREE.Vector3(1, 0, 0), rotateAngleX);
+                cube.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), rotateAngleY);
+            }
+            previousMousePosition = { x: event.clientX, y: event.clientY };
+        }
+        
+        function onMouseUp(event) {
+            if (!hasDragged) { // This was a click, not a drag
+                cube.updateMatrixWorld(true);
+
+                mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+                mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+                raycaster.setFromCamera(mouse, camera);
+
+                const intersects = raycaster.intersectObjects(cubies);
+                if (intersects.length > 0 && !isAnimating) {
+                    // *** BUG FIX START: Use local space for selection ***
+                    const intersectPoint = intersects[0].point;
+                    const localPoint = cube.worldToLocal(intersectPoint.clone());
+                    
+                    const absX = Math.abs(localPoint.x);
+                    const absY = Math.abs(localPoint.y);
+                    const absZ = Math.abs(localPoint.z);
+
+                    const faceSize = (CUBIE_SIZE + CUBIE_SPACING) * 1.5;
+
+                    if (absX > absY && absX > absZ && absX > faceSize * 0.9) {
+                        selectedFace = localPoint.x > 0 ? 'R' : 'L';
+                    } else if (absY > absX && absY > absZ && absY > faceSize * 0.9) {
+                        selectedFace = localPoint.y > 0 ? 'U' : 'D';
+                    } else if (absZ > faceSize * 0.9) {
+                        selectedFace = localPoint.z > 0 ? 'F' : 'B';
+                    } else {
+                        selectedFace = null; // Clicked near the center, deselect
+                    }
+                    // *** BUG FIX END ***
+                    
+                    updateHighlight(selectedFace);
+                } else {
+                    selectedFace = null;
+                    updateHighlight(null);
+                }
+            }
+            mouseIsDown = false;
+            hasDragged = false;
+        }
+
+        function onKeyDown(event) {
+            if (isAnimating || !selectedFace) return;
+            let move = null;
+            if (event.key === 'ArrowLeft') {
+                move = selectedFace;
+            } else if (event.key === 'ArrowRight') {
+                move = selectedFace + "'";
+            } else if (event.key === 'Escape') {
+                selectedFace = null;
+                updateHighlight(null);
+            }
+
+            if (move) {
+                performMove(move);
+                moveHistory.push(move);
+                selectedFace = null; // Deselect after move
+                updateHighlight(null);
+            }
+        }
+
+        window.addEventListener('mousedown', onMouseDown, false);
+        window.addEventListener('mousemove', onMouseMove, false);
+        window.addEventListener('mouseup', onMouseUp, false);
+        window.addEventListener('keydown', onKeyDown, false);
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }, false);
+
+        // --- Animation logic ---
+        let isAnimating = false;
+        const animationQueue = [];
+
+        function performMove(move) {
+            if (isAnimating) {
+                animationQueue.push(move);
+                return;
+            }
+            
+            const direction = move.includes("'") ? -1 : 1;
+            const face = move.charAt(0);
+            const angle = direction * Math.PI / 2;
+            let axis, cubiesToRotate;
+            
+            switch (face) {
+                case 'U': axis = new THREE.Vector3(0, 1, 0); cubiesToRotate = cubies.filter(c => c.userData.logicalPosition.y > 0.5); break;
+                case 'D': axis = new THREE.Vector3(0, -1, 0); cubiesToRotate = cubies.filter(c => c.userData.logicalPosition.y < -0.5); break;
+                case 'R': axis = new THREE.Vector3(1, 0, 0); cubiesToRotate = cubies.filter(c => c.userData.logicalPosition.x > 0.5); break;
+                case 'L': axis = new THREE.Vector3(-1, 0, 0); cubiesToRotate = cubies.filter(c => c.userData.logicalPosition.x < -0.5); break;
+                case 'F': axis = new THREE.Vector3(0, 0, 1); cubiesToRotate = cubies.filter(c => c.userData.logicalPosition.z > 0.5); break;
+                case 'B': axis = new THREE.Vector3(0, 0, -1); cubiesToRotate = cubies.filter(c => c.userData.logicalPosition.z < -0.5); break;
+                default: return;
+            }
+            
+            animateRotation(cubiesToRotate, axis, angle);
+        }
+
+        function animateRotation(cubiesToRotate, axis, angle) {
+            isAnimating = true;
+            const pivot = new THREE.Object3D();
+            cube.add(pivot);
+            cubiesToRotate.forEach(c => pivot.attach(c));
+
+            const duration = 200;
+            const startTime = Date.now();
+
+            function update() {
+                const progress = Math.min((Date.now() - startTime) / duration, 1);
+                pivot.rotation.setFromVector3(axis.clone().multiplyScalar(angle * progress));
+
+                if (progress < 1) {
+                    requestAnimationFrame(update);
+                } else {
+                    pivot.updateMatrixWorld();
+                    const detachedCubies = [];
+                    while(pivot.children.length > 0) {
+                        const cubie = pivot.children[0];
+                        cube.attach(cubie);
+                        detachedCubies.push(cubie);
+                    }
+                    cube.remove(pivot);
+
+                    const rotationMatrix = new THREE.Matrix4().makeRotationAxis(axis.clone().normalize(), angle);
+                    detachedCubies.forEach(c => {
+                        c.userData.logicalPosition.applyMatrix4(rotationMatrix).round();
+                    });
+
+                    isAnimating = false;
+                    if (animationQueue.length > 0) {
+                        performMove(animationQueue.shift());
+                    } else if (autoSolving && solution.length > 0) {
+                        setTimeout(() => {
+                            const nextMove = solution.shift();
+                            if(nextMove) {
+                                performMove(nextMove);
+                                updateSolverSteps();
+                            } else {
+                                autoSolving = false;
+                                document.getElementById('auto-solve-toggle').checked = false;
+                                moveHistory = [];
+                            }
+                        }, parseInt(document.getElementById('delay-slider').value));
+                    }
+                }
+            }
+            update();
+        }
+
+        // --- UI and Cube Logic ---
+        const shuffleBtn = document.getElementById('shuffle-btn');
+        const resetBtn = document.getElementById('reset-btn');
+        const autoSolveToggle = document.getElementById('auto-solve-toggle');
+        const delaySlider = document.getElementById('delay-slider');
+        const delayValue = document.getElementById('delay-value');
+
+        let autoSolving = false;
+        let solution = [];
+        let moveHistory = [];
+
+        shuffleBtn.addEventListener('click', shuffleCube);
+        resetBtn.addEventListener('click', resetCube);
+        autoSolveToggle.addEventListener('change', (e) => {
+            autoSolving = e.target.checked;
+            if (autoSolving) solveCube();
+            else {
+                solution = [];
+                document.getElementById('solver-steps-container').classList.add('hidden');
+            }
+        });
+        delaySlider.addEventListener('input', (e) => {
+            delayValue.textContent = e.target.value;
+        });
+        
+        function shuffleCube() {
+            if (isAnimating) return;
+            resetCube();
+            const moves = ["U", "D", "L", "R", "F", "B", "U'", "D'", "L'", "R'", "F'", "B'"];
+            const shuffleMoves = [];
+            for (let i = 0; i < 25; i++) {
+                shuffleMoves.push(moves[Math.floor(Math.random() * moves.length)]);
+            }
+            moveHistory = [...shuffleMoves];
+            animationQueue.push(...shuffleMoves);
+            
+            if (!isAnimating && animationQueue.length > 0) {
+                performMove(animationQueue.shift());
+            }
+        }
+
+        function resetCube() {
+            if (isAnimating) return;
+            animationQueue.length = 0;
+            autoSolving = false;
+            moveHistory = [];
+            selectedFace = null;
+            updateHighlight(null);
+            document.getElementById('auto-solve-toggle').checked = false;
+            document.getElementById('solver-steps-container').classList.add('hidden');
+            
+            cubies.forEach(cubie => {
+                cubie.position.copy(cubie.userData.originalPosition);
+                cubie.rotation.set(0, 0, 0);
+                cubie.userData.logicalPosition.copy(cubie.userData.originalLogicalPosition);
+            });
+        }
+        
+        function solveCube() {
+            if (moveHistory.length > 0) {
+                 solution = moveHistory.slice().reverse().map(move => move.includes("'") ? move.charAt(0) : move + "'");
+                 moveHistory = [];
+                 updateSolverSteps();
+                 document.getElementById('solver-steps-container').classList.remove('hidden');
+                 if (autoSolving && !isAnimating) {
+                     const nextMove = solution.shift();
+                     if (nextMove) {
+                        performMove(nextMove);
+                        updateSolverSteps();
+                     }
+                 }
+            } else {
+                console.log("Cube is already solved or has no move history.");
+                autoSolving = false;
+                document.getElementById('auto-solve-toggle').checked = false;
+            }
+        }
+        
+        function updateSolverSteps() {
+            const stepsDiv = document.getElementById('solver-steps');
+            stepsDiv.innerHTML = solution.map(move => `<p>${move}</p>`).join('');
+        }
+
+        // --- Render loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            renderer.render(scene, camera);
+        }
+        animate();
+
+    </script>
+</body>
+</html>
